@@ -20,12 +20,13 @@
 
 #pragma once
 
-#if (ENABLE_OPENPMD == 1)
+#if(ENABLE_OPENPMD == 1)
 
 #    include "picongpu/defines.hpp"
 #    include "picongpu/fields/absorber/pml/Field.hpp"
 #    include "picongpu/plugins/misc/ComponentNames.hpp"
 #    include "picongpu/plugins/openPMD/openPMDWriter.def"
+#    include "picongpu/plugins/openPMD/restart/LoadChunk.hpp"
 #    include "picongpu/simulation/control/MovingWindow.hpp"
 #    include "picongpu/traits/IsFieldDomainBound.hpp"
 #    include "picongpu/traits/IsFieldOutputOptional.hpp"
@@ -36,6 +37,7 @@
 #    include <pmacc/dimensions/DataSpace.hpp>
 #    include <pmacc/dimensions/GridLayout.hpp>
 #    include <pmacc/particles/frame_types.hpp>
+#    include <pmacc/traits/GetComponentsType.hpp>
 #    include <pmacc/types.hpp>
 
 #    include <optional>
@@ -76,6 +78,7 @@ namespace picongpu
                 pmacc::Selection<simDim> const localDomain = Environment<simDim>::get().SubGrid().getLocalDomain();
 
                 using ValueType = typename Data::ValueType;
+                using ComponentType = typename pmacc::traits::GetComponentsType<ValueType>::type;
                 field.getHostBuffer().setValue(ValueType::create(0.0));
 
                 ::pmacc::math::Vector<uint64_t, simDim> domain_offset = localDomain.offset;
@@ -131,39 +134,34 @@ namespace picongpu
                     // in openPMD backends
                     eventSystem::getTransactionEvent().waitForFinished();
 
-                    /*
-                     * @todo float_X should be some kind of gridBuffer's
-                     *       GetComponentsType<ValueType>::type
-                     */
-                    std::shared_ptr<float_X> field_container = rc.loadChunk<float_X>(start, count);
-
-                    /* start a blocking read of all scheduled variables */
-                    mesh.seriesFlush();
-
-
+                    restart::loadChunk<ComponentType>(
+                        rc,
+                        start,
+                        count,
+                        [&]() { mesh.seriesFlush(); },
+                        [&](auto const& fieldContainer)
+                        {
 #    pragma omp parallel for simd
-                    for(int linearId = 0; linearId < numDataPoints; ++linearId)
-                    {
-                        DataSpace<simDim> destIdx;
-                        if(useLinearIdxAsDestination)
-                        {
-                            destIdx[0] = linearId;
-                        }
-                        else if(useCustomReadLayout)
-                        {
-                            destIdx = pmacc::math::mapToND(local_domain_size, linearId);
-                        }
-                        else
-                        {
-                            /* calculate index inside the moving window domain which
-                             * is located on the local grid*/
-                            destIdx = pmacc::math::mapToND(params->window.localDimensions.size, linearId);
-                            /* jump over guard and local sliding window offset*/
-                            destIdx += field_guard + params->localWindowToDomainOffset;
-                        }
+                            for(int linearId = 0; linearId < numDataPoints; ++linearId)
+                            {
+                                DataSpace<simDim> destIdx;
+                                if(useCustomReadLayout)
+                                {
+                                    destIdx = pmacc::math::mapToND(local_domain_size, linearId);
+                                    destIdx += destination_buffer_offset;
+                                }
+                                else
+                                {
+                                    /* calculate index inside the moving window domain which
+                                     * is located on the local grid*/
+                                    destIdx = pmacc::math::mapToND(params->window.localDimensions.size, linearId);
+                                    /* jump over guard and local sliding window offset*/
+                                    destIdx += field_guard + params->localWindowToDomainOffset;
+                                }
 
-                        destBox(destIdx)[n] = field_container.get()[linearId];
-                    }
+                                destBox(destIdx)[n] = static_cast<ComponentType>(fieldContainer.get()[linearId]);
+                            }
+                        });
                 }
 
                 field.hostToDevice();
