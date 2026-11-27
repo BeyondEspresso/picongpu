@@ -20,19 +20,18 @@
 
 #pragma once
 
-#if (ENABLE_OPENPMD == 1)
+#if(ENABLE_OPENPMD == 1)
 
 #    include "picongpu/defines.hpp"
 #    include "picongpu/plugins/openPMD/GetComponentsType.hpp"
 #    include "picongpu/plugins/openPMD/openPMDWriter.def"
+#    include "picongpu/plugins/openPMD/restart/LoadChunk.hpp"
 #    include "picongpu/traits/PICToOpenPMD.hpp"
 
 #    include <pmacc/assert.hpp>
 #    include <pmacc/traits/GetComponentsType.hpp>
 #    include <pmacc/traits/GetNComponents.hpp>
 #    include <pmacc/traits/Resolve.hpp>
-
-#    include <memory>
 
 #    include <openPMD/openPMD.hpp>
 
@@ -76,14 +75,6 @@ namespace picongpu
 
                 std::string const name_lookup[] = {"x", "y", "z"};
 
-                std::shared_ptr<ComponentType> loadBfr;
-                if(elements > 0)
-                {
-                    loadBfr = std::shared_ptr<ComponentType>{
-                        new ComponentType[elements],
-                        [](ComponentType* ptr) { delete[] ptr; }};
-                }
-
                 for(uint32_t n = 0; n < components; ++n)
                 {
                     ::openPMD::Record record = particleSpecies[openPMDName()];
@@ -96,17 +87,23 @@ namespace picongpu
                         // avoid deadlock between not finished pmacc tasks and mpi
                         // calls in openPMD
                         eventSystem::getTransactionEvent().waitForFinished();
-                        rc.loadChunk<ComponentType>(
-                            loadBfr,
-                            ::openPMD::Offset{particlesOffset},
-                            ::openPMD::Extent{elements});
                     }
 
-                    /** start a blocking read of all scheduled variables
-                     *  (this is collective call in many methods of openPMD
-                     * backends)
-                     */
-                    params->openPMDSeries->flush();
+                    // Copy directly from the stored type, widening FP32 to FP64 when needed.
+                    restart::loadChunk<ComponentType>(
+                        rc,
+                        ::openPMD::Offset{particlesOffset},
+                        ::openPMD::Extent{elements},
+                        [&]() { params->openPMDSeries->flush(); },
+                        [&](auto const& loadBfr)
+                        {
+#    pragma omp parallel for simd
+                            for(size_t i = 0; i < elements; ++i)
+                            {
+                                ComponentType* ref = &reinterpret_cast<ComponentType*>(dataPtr)[i * components + n];
+                                *ref = static_cast<ComponentType>(loadBfr.get()[i]);
+                            }
+                        });
 
                     uint64_t globalNumElements = 1;
                     for(auto ext : rc.getExtent())
@@ -117,14 +114,6 @@ namespace picongpu
                     log<picLog::INPUT_OUTPUT>("openPMD:  Did read %1% local of %2% global elements for "
                                               "%3%")
                         % elements % globalNumElements % openPMDName();
-
-/* copy component from temporary array to array of structs */
-#    pragma omp parallel for simd
-                    for(size_t i = 0; i < elements; ++i)
-                    {
-                        ComponentType* ref = &reinterpret_cast<ComponentType*>(dataPtr)[i * components + n];
-                        *ref = loadBfr.get()[i];
-                    }
                 }
 
                 log<picLog::INPUT_OUTPUT>("openPMD:  ( end ) load species attribute: %1%") % openPMDName();

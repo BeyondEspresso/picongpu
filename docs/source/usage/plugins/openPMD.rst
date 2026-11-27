@@ -305,6 +305,30 @@ Additional Tools
 
 See our :ref:`openPMD <pp-openPMD>` chapter.
 
+Restarting an FP32 checkpoint with an FP64 build
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+An executable configured for double precision in ``precision.param`` can restart from an FP32 openPMD checkpoint.
+The restart readers automatically widen stored FP32 particle attributes and field components when their destination type is FP64.
+This also applies to saved PML fields.
+No additional runtime option or offline checkpoint conversion is required: rebuild the simulation with the intended precision and use the usual checkpoint restart options.
+Keep the physical setup, units, timestep, grid and species compatible with the checkpoint.
+
+The reader loads each component in its stored type, completes the openPMD read, and converts values while copying them into the simulation's host buffer.
+This preserves every finite FP32 value exactly in FP64 without allocating an additional FP64 conversion buffer.
+Native FP32 and FP64 reads retain their precision; integer particle IDs retain their integer representation.
+RNG state loading is unchanged.
+The only new conversion is FP32 to FP64; other datatype requests retain openPMD's existing validation and constant-record behavior.
+In particular, this does not add support for narrowing ordinary FP64 datasets into an FP32 executable.
+
+Dataset names, layouts and unit metadata are unchanged.
+Subsequent checkpoints use the new executable's native attribute and field datatypes, so a full FP64 build writes these floating-point datasets in FP64.
+Those checkpoints generally cannot be read by the original FP32 executable.
+
+Widening cannot recover momentum increments or other information already lost before the checkpoint was written.
+It provides a higher-precision starting representation for subsequent updates; it does not undo artifacts already present in the particle distribution.
+The conversion runs only during restart and does not change the pusher or the default simulation precision.
+
 Experimental: Asynchronous writing
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
