@@ -104,8 +104,6 @@ namespace picongpu
                     return;
                 }
 
-                bool useLinearIdxAsDestination = false;
-
                 ::openPMD::Series& series = *params->openPMDSeries;
                 ::openPMD::Mesh& mesh = series.iterations[currentStep].open().meshes[objectName];
 
@@ -147,8 +145,8 @@ namespace picongpu
                                 DataSpace<simDim> destIdx;
                                 if(useCustomReadLayout)
                                 {
+                                    // Each PML slab has its own buffer with zero guard cells.
                                     destIdx = pmacc::math::mapToND(local_domain_size, linearId);
-                                    destIdx += destination_buffer_offset;
                                 }
                                 else
                                 {
